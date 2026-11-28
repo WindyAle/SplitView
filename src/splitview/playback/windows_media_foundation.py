@@ -21,6 +21,7 @@ MF_VERSION = 0x20070
 MFSTARTUP_FULL = 0
 CLSCTX_INPROC_SERVER = 1
 COINIT_MULTITHREADED = 0x0
+RPC_E_CHANGED_MODE = ctypes.c_long(0x80010106).value
 
 
 class MediaFoundationError(OSError):
@@ -413,11 +414,13 @@ class WindowsMediaFoundation:
         self._ole32 = ctypes.WinDLL("ole32.dll")
         self._oleaut32 = ctypes.WinDLL("oleaut32.dll")
         self._configure_functions()
-        _check_hresult(
-            self._ole32.CoInitializeEx(None, COINIT_MULTITHREADED),
-            "CoInitializeEx",
-        )
-        self._com_initialized = True
+        result = self._ole32.CoInitializeEx(None, COINIT_MULTITHREADED)
+        if result == RPC_E_CHANGED_MODE:
+            # COM is already initialized on this thread; do not uninitialize it.
+            self._com_initialized = False
+        else:
+            _check_hresult(result, "CoInitializeEx")
+            self._com_initialized = True
         self._thread_id = current_thread_id
         try:
             _check_hresult(
@@ -426,8 +429,9 @@ class WindowsMediaFoundation:
             )
             self._mf_started = True
         except OSError:
-            self._ole32.CoUninitialize()
-            self._com_initialized = False
+            if self._com_initialized:
+                self._ole32.CoUninitialize()
+                self._com_initialized = False
             self._thread_id = None
             raise
 
