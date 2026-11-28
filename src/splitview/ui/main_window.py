@@ -1,7 +1,12 @@
 import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
 from splitview.ui.video_grid import VideoGrid
+from splitview.ui.video_tile import VideoTile
+
+
+SUPPORTED_VIDEO_EXTENSIONS = {".mp4", ".avi"}
 
 
 class MainWindow(ttk.Frame):
@@ -56,7 +61,7 @@ class MainWindow(ttk.Frame):
             header,
             text="파일 열기",
             style="App.TButton",
-            state="disabled",
+            command=self._open_file,
         )
         self.open_button.grid(row=0, column=0, sticky="w")
 
@@ -88,7 +93,12 @@ class MainWindow(ttk.Frame):
         self.columnconfigure(0, weight=1)
 
     def _build_video_area(self) -> None:
-        self.video_grid = VideoGrid(self, split_count=1)
+        self.video_grid = VideoGrid(
+            self,
+            split_count=1,
+            on_files_dropped=self._handle_file_drop,
+            on_drop_error=self._show_drop_error,
+        )
         self.video_grid.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
         self.rowconfigure(1, weight=1)
 
@@ -130,3 +140,61 @@ class MainWindow(ttk.Frame):
             anchor="e",
         )
         self.time_label.grid(row=0, column=3, padx=(8, 0))
+
+    def _open_file(self) -> None:
+        if self.video_grid.first_empty_tile() is None:
+            self._show_no_empty_slots()
+            return
+
+        selected_file = filedialog.askopenfilename(
+            parent=self.master,
+            title="영상 파일 열기",
+            filetypes=[
+                ("지원하는 영상", "*.mp4 *.avi"),
+                ("모든 파일", "*.*"),
+            ],
+        )
+        if not selected_file:
+            return
+        tile = self.video_grid.first_empty_tile()
+        if tile is None:
+            self._show_no_empty_slots()
+            return
+        self._assign_file(tile, Path(selected_file))
+
+    def _handle_file_drop(self, tile: VideoTile, paths: list[Path]) -> None:
+        if len(paths) != 1:
+            self._show_drop_error("한 번에 하나의 영상 파일만 드롭할 수 있습니다.")
+            return
+        self._assign_file(tile, paths[0])
+
+    def _assign_file(self, tile: VideoTile, path: Path) -> None:
+        if path.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
+            messagebox.showerror(
+                "지원하지 않는 형식",
+                "MP4 또는 AVI 파일만 열 수 있습니다.",
+                parent=self.master,
+            )
+            return
+        if not path.is_file():
+            messagebox.showerror(
+                "파일을 열 수 없음",
+                f"파일을 찾을 수 없거나 접근할 수 없습니다:\n{path}",
+                parent=self.master,
+            )
+            return
+        tile.set_source(path)
+
+    def _show_no_empty_slots(self) -> None:
+        messagebox.showinfo(
+            "빈 영상 칸 없음",
+            "빈 영상 칸이 없습니다. 영상을 교체하려면 해당 칸에 파일을 드롭하세요.",
+            parent=self.master,
+        )
+
+    def _show_drop_error(self, message: str) -> None:
+        messagebox.showerror(
+            "파일 드롭 오류",
+            message,
+            parent=self.master,
+        )

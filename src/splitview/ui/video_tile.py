@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
 from splitview.models.video_slot import VideoSlot
+from splitview.ui.windows_file_drop import WindowsFileDropTarget
 
 
 class VideoTile(ttk.Frame):
@@ -13,6 +16,8 @@ class VideoTile(ttk.Frame):
         slot: VideoSlot,
         slot_number: int,
         on_mute_changed: Callable[[bool], None] | None = None,
+        on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
+        on_drop_error: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -24,6 +29,9 @@ class VideoTile(ttk.Frame):
         self.slot = slot
         self._slot_number = slot_number
         self._on_mute_changed = on_mute_changed
+        self._on_files_dropped = on_files_dropped
+        self._on_drop_error = on_drop_error
+        self._drop_targets: list[WindowsFileDropTarget] = []
 
         header = ttk.Frame(self, style="Tile.TFrame")
         header.pack(fill="x", pady=(0, 4))
@@ -51,6 +59,16 @@ class VideoTile(ttk.Frame):
             anchor="center",
         )
         self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
+        self._register_file_drop_targets(
+            (
+                self,
+                header,
+                self.title_label,
+                self.mute_button,
+                self.video_surface,
+                self.placeholder,
+            )
+        )
 
     def set_source(self, source: Path | None) -> None:
         self.slot.source = source
@@ -76,6 +94,35 @@ class VideoTile(ttk.Frame):
         self._update_mute_text()
         if self._on_mute_changed is not None:
             self._on_mute_changed(self.slot.muted)
+
+    def destroy(self) -> None:
+        for target in self._drop_targets:
+            target.close()
+        self._drop_targets.clear()
+        super().destroy()
+
+    def _register_file_drop_targets(
+        self, widgets: tuple[tk.Misc, ...]
+    ) -> None:
+        if self._on_files_dropped is None or self._on_drop_error is None:
+            return
+
+        for widget in widgets:
+            self._drop_targets.append(
+                WindowsFileDropTarget(
+                    widget.winfo_id(),
+                    self._handle_files_dropped,
+                    self._on_drop_error,
+                )
+            )
+
+    def _handle_files_dropped(self, paths: list[Path]) -> None:
+        if len(paths) != 1:
+            if self._on_drop_error is not None:
+                self._on_drop_error("한 번에 하나의 영상 파일만 드롭할 수 있습니다.")
+            return
+        if self._on_files_dropped is not None:
+            self._on_files_dropped(self, paths)
 
     def _update_mute_text(self) -> None:
         self.mute_button.configure(

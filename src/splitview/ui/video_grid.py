@@ -1,15 +1,25 @@
 import tkinter as tk
 from tkinter import ttk
+from pathlib import Path
+from typing import Callable
 
 from splitview.models.video_slot import VideoSlot
 from splitview.ui.video_tile import VideoTile
 
 
 class VideoGrid(ttk.Frame):
-    def __init__(self, master: tk.Misc, split_count: int = 1) -> None:
+    def __init__(
+        self,
+        master: tk.Misc,
+        split_count: int = 1,
+        on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
+        on_drop_error: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__(master, style="App.TFrame")
         self._slots: list[VideoSlot] = []
         self._tiles: list[VideoTile] = []
+        self._on_files_dropped = on_files_dropped
+        self._on_drop_error = on_drop_error
         self.set_split_count(split_count)
 
     @property
@@ -19,6 +29,12 @@ class VideoGrid(ttk.Frame):
     @property
     def tiles(self) -> tuple[VideoTile, ...]:
         return tuple(self._tiles)
+
+    def first_empty_tile(self) -> VideoTile | None:
+        return next(
+            (tile for tile in self._tiles if tile.slot.source is None),
+            None,
+        )
 
     def set_split_count(self, count: int) -> None:
         if isinstance(count, bool) or not isinstance(count, int) or count not in range(1, 5):
@@ -32,7 +48,15 @@ class VideoGrid(ttk.Frame):
         while len(self._slots) < count:
             slot = VideoSlot()
             self._slots.append(slot)
-            self._tiles.append(VideoTile(self, slot, len(self._tiles) + 1))
+            self._tiles.append(
+                VideoTile(
+                    self,
+                    slot,
+                    len(self._tiles) + 1,
+                    on_files_dropped=self._on_files_dropped,
+                    on_drop_error=self._on_drop_error,
+                )
+            )
 
         self._layout_tiles(count)
 
