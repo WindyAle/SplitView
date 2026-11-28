@@ -1,0 +1,6 @@
+[project]
+name = "splitview"
+version = "0.1.0"
+description = "Windows desktop application for synchronized multi-video playback"
+requires-python = ">=3.11"
+dependencies = []
