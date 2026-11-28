@@ -6,7 +6,7 @@ from splitview.ui.video_grid import VideoGrid
 from splitview.ui.video_tile import VideoTile
 
 
-SUPPORTED_VIDEO_EXTENSIONS = {".mp4", ".avi"}
+SUPPORTED_VIDEO_EXTENSIONS = {".mp4"}
 
 
 class MainWindow(ttk.Frame):
@@ -150,7 +150,7 @@ class MainWindow(ttk.Frame):
             parent=self.master,
             title="영상 파일 열기",
             filetypes=[
-                ("지원하는 영상", "*.mp4 *.avi"),
+                ("MP4 영상", "*.mp4"),
                 ("모든 파일", "*.*"),
             ],
         )
@@ -172,7 +172,7 @@ class MainWindow(ttk.Frame):
         if path.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
             messagebox.showerror(
                 "지원하지 않는 형식",
-                "MP4 또는 AVI 파일만 열 수 있습니다.",
+                "MP4 파일만 열 수 있습니다.",
                 parent=self.master,
             )
             return
