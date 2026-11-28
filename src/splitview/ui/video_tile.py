@@ -14,18 +14,6 @@ DEFAULT_BOUNDARY_STYLE: BoundaryStyle = "clear"
 
 
 class VideoTile(ttk.Frame):
-    CLEAR_BOUNDARY_INSET = 2
-    CLEAR_BOUNDARY_COLOR = "#9aa0a6"
-    BOUNDARY_COLORS = (
-        "#222326",
-        "#232427",
-        "#252629",
-        "#28292c",
-        "#2b2c2f",
-        "#2f3033",
-    )
-    BOUNDARY_INSET = len(BOUNDARY_COLORS)
-
     def __init__(
         self,
         master: tk.Misc,
@@ -61,8 +49,8 @@ class VideoTile(ttk.Frame):
             padding=4,
         )
         self._content_window = self.boundary_canvas.create_window(
-            self.BOUNDARY_INSET,
-            self.BOUNDARY_INSET,
+            0,
+            0,
             anchor="nw",
             window=self.content,
             tags="tile-content",
@@ -174,52 +162,17 @@ class VideoTile(ttk.Frame):
         self._render_boundary(event.width, event.height)
 
     def _render_boundary(self, width: int, height: int) -> None:
-        inset = self._boundary_inset()
         self.boundary_canvas.coords(
             self._content_window,
-            inset,
-            inset,
+            0,
+            0,
         )
         self.boundary_canvas.itemconfigure(
             self._content_window,
-            width=max(1, width - inset * 2),
-            height=max(1, height - inset * 2),
+            width=max(1, width),
+            height=max(1, height),
         )
         self.boundary_canvas.delete("soft-boundary")
-        if width <= inset * 2 or height <= inset * 2:
-            return
-
-        if self.boundary_style == "clear":
-            self.boundary_canvas.create_rectangle(
-                1,
-                1,
-                width - 1,
-                height - 1,
-                outline=self.CLEAR_BOUNDARY_COLOR,
-                width=2,
-                tags="soft-boundary",
-            )
-        else:
-            for offset, color in enumerate(self.BOUNDARY_COLORS):
-                edge = offset + 0.5
-                self.boundary_canvas.create_rectangle(
-                    edge,
-                    edge,
-                    width - edge,
-                    height - edge,
-                    outline=color,
-                    width=1,
-                    tags="soft-boundary",
-                )
-        self.boundary_canvas.tag_lower(
-            "soft-boundary",
-            self._content_window,
-        )
-
-    def _boundary_inset(self) -> int:
-        if self.boundary_style == "clear":
-            return self.CLEAR_BOUNDARY_INSET
-        return self.BOUNDARY_INSET
 
     def _register_file_drop_targets(
         self, widgets: tuple[tk.Misc, ...]

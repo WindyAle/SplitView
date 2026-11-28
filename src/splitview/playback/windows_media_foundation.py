@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import re
 import sys
 import threading
 import uuid
@@ -19,7 +20,7 @@ WINFUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
 MF_VERSION = 0x20070
 MFSTARTUP_FULL = 0
 CLSCTX_INPROC_SERVER = 1
-COINIT_MULTITHREADED = 0x2
+COINIT_MULTITHREADED = 0x0
 
 
 class MediaFoundationError(OSError):
@@ -45,6 +46,19 @@ MEDIA_ENGINE_FACTORY_IID = GUID.parse("4d645ace-26aa-4688-9be1-df3516990b93")
 MEDIA_ENGINE_FACTORY_CLSID = GUID.parse("b44392da-499b-446b-a4cb-005fead0e6d5")
 MEDIA_ENGINE_CALLBACK = GUID.parse("c60381b8-83a4-41f8-a3d0-de05076849a9")
 MEDIA_ENGINE_PLAYBACK_HWND = GUID.parse("d988879b-67c9-4d92-baa7-6eadd446039d")
+
+# Media Engine needs Unicode URL characters left literal, not UTF-8 percent-encoded.
+_NON_ASCII_URI_ESCAPES = re.compile(r"(?:%[89A-F][0-9A-F])+", re.IGNORECASE)
+
+
+def _media_engine_file_uri(path: Path) -> str:
+    uri = path.resolve().as_uri()
+    return _NON_ASCII_URI_ESCAPES.sub(
+        lambda match: bytes.fromhex(match.group().replace("%", "")).decode(
+            "utf-8"
+        ),
+        uri,
+    )
 
 
 class _NotifyVTable(ctypes.Structure):
@@ -236,7 +250,7 @@ class WindowsMediaEnginePlayer:
             "IMFMediaEngineClassFactory.CreateInstance",
         )
         source = self._manager._oleaut32.SysAllocString(
-            str(path.resolve().as_uri())
+            _media_engine_file_uri(path)
         )
         if not source:
             raise MemoryError("Could not allocate the media source BSTR.")

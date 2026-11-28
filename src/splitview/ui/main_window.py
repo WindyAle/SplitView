@@ -190,9 +190,9 @@ class MainWindow(ttk.Frame):
         self.time_label.grid(row=0, column=3, padx=(8, 0))
 
     def _open_file(self) -> None:
-        if self.video_grid.first_empty_tile() is None:
-            self._show_no_empty_slots()
-            return
+        tile = self.video_grid.first_empty_tile()
+        if tile is None:
+            tile = self.video_grid.tiles[-1]
 
         selected_file = filedialog.askopenfilename(
             parent=self.master,
@@ -203,10 +203,6 @@ class MainWindow(ttk.Frame):
             ],
         )
         if not selected_file:
-            return
-        tile = self.video_grid.first_empty_tile()
-        if tile is None:
-            self._show_no_empty_slots()
             return
         self._assign_file(tile, Path(selected_file))
 
@@ -235,13 +231,6 @@ class MainWindow(ttk.Frame):
             self.playback_controller.load(tile, path)
         except (OSError, RuntimeError) as error:
             self._show_playback_error(tile, str(error))
-
-    def _show_no_empty_slots(self) -> None:
-        messagebox.showinfo(
-            "빈 영상 칸 없음",
-            "빈 영상 칸이 없습니다. 영상을 교체하려면 해당 칸에 파일을 드롭하세요.",
-            parent=self.master,
-        )
 
     def _show_drop_error(self, message: str) -> None:
         messagebox.showerror(
