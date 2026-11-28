@@ -1,0 +1,284 @@
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import time
+from typing import Callable, Protocol
+
+from splitview.ui.video_tile import VideoTile
+from splitview.playback.timeline import Timeline
+
+
+class MediaPlayer(Protocol):
+    ready_state: int
+    duration: float
+    current_time: float
+    has_video: bool
+    is_seeking: bool
+    is_ended: bool
+
+    def play(self) -> None: ...
+
+    def pause(self) -> None: ...
+
+    def seek(self, seconds: float) -> None: ...
+
+    def set_muted(self, muted: bool) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class MediaEngineProvider(Protocol):
+    def create_player(
+        self,
+        hwnd: int,
+        path: Path,
+        muted: bool,
+    ) -> MediaPlayer: ...
+
+    def shutdown(self) -> None: ...
+
+
+@dataclass
+class _PlaybackEntry:
+    tile: VideoTile
+    player: MediaPlayer
+    load_started_at: float
+    ready: bool = False
+    duration: float = 0.0
+    position: float = 0.0
+    ended: bool = False
+
+
+class PlaybackController:
+    LOAD_TIMEOUT_SECONDS = 20.0
+    END_TOLERANCE_SECONDS = 0.05
+
+    def __init__(
+        self,
+        media_engine: MediaEngineProvider,
+        on_error: Callable[[VideoTile, str], None],
+    ) -> None:
+        self._media_engine = media_engine
+        self._on_error = on_error
+        self._entries: dict[VideoTile, _PlaybackEntry] = {}
+        self.timeline = Timeline()
+        self._is_playing = False
+
+    @property
+    def is_playing(self) -> bool:
+        return self._is_playing
+
+    @property
+    def has_media(self) -> bool:
+        return bool(self._entries)
+
+    @property
+    def is_ready(self) -> bool:
+        return bool(self._entries) and all(
+            entry.ready for entry in self._entries.values()
+        )
+
+    def load(self, tile: VideoTile, path: Path) -> None:
+        player = self._media_engine.create_player(
+            tile.video_surface.winfo_id(),
+            path,
+            tile.slot.muted,
+        )
+        previous = self._entries.get(tile)
+        try:
+            if previous is not None:
+                previous.player.close()
+        except OSError:
+            player.close()
+            raise
+
+        entry = _PlaybackEntry(tile, player, time.monotonic())
+        self._entries[tile] = entry
+        tile.set_source(path)
+        tile.set_playback_ended(False)
+        self._refresh_timeline()
+
+    def unload(self, tile: VideoTile) -> None:
+        entry = self._entries.pop(tile, None)
+        if entry is None:
+            return
+        try:
+            entry.player.close()
+        finally:
+            tile.set_playback_ended(False)
+            self._is_playing = self._is_playing and bool(self._entries)
+            self._refresh_timeline()
+
+    def poll(self) -> None:
+        now = time.monotonic()
+        failed_entries: list[tuple[_PlaybackEntry, OSError]] = []
+        for entry in tuple(self._entries.values()):
+            try:
+                if not entry.ready:
+                    if entry.player.ready_state >= 1:
+                        if not entry.player.has_video:
+                            raise OSError("파일에 재생 가능한 영상 트랙이 없습니다.")
+                        duration = entry.player.duration
+                        if not math.isfinite(duration) or duration <= 0:
+                            raise OSError("영상 길이를 확인할 수 없습니다.")
+                        entry.ready = True
+                        entry.duration = duration
+                        entry.position = entry.player.current_time
+                        if not math.isfinite(entry.position):
+                            raise OSError("영상 재생 위치를 확인할 수 없습니다.")
+                        if self._is_playing:
+                            entry.player.play()
+                    elif now - entry.load_started_at > self.LOAD_TIMEOUT_SECONDS:
+                        raise TimeoutError("영상 파일을 불러오는 시간이 초과되었습니다.")
+                else:
+                    if entry.player.is_seeking:
+                        continue
+                    entry.position = entry.player.current_time
+                    if not math.isfinite(entry.position):
+                        raise OSError("영상 재생 위치를 확인할 수 없습니다.")
+                    is_ended = (
+                        entry.player.is_ended
+                        or entry.position
+                        >= entry.duration - self.END_TOLERANCE_SECONDS
+                    )
+                    if is_ended != entry.ended:
+                        entry.ended = is_ended
+                        entry.tile.set_playback_ended(is_ended)
+            except OSError as error:
+                failed_entries.append((entry, error))
+
+        for entry, error in failed_entries:
+            self._remove_failed_entry(entry, error)
+
+        ready_entries = [
+            entry for entry in self._entries.values() if entry.ready
+        ]
+        if self._is_playing and ready_entries and all(
+            entry.ended for entry in ready_entries
+        ):
+            self._is_playing = False
+        self._refresh_timeline()
+
+    def play(self) -> None:
+        if not self.is_ready:
+            raise RuntimeError("모든 영상을 불러온 후 재생할 수 있습니다.")
+
+        started: list[_PlaybackEntry] = []
+        try:
+            for entry in self._entries.values():
+                if entry.position >= entry.duration:
+                    entry.ended = True
+                    entry.tile.set_playback_ended(True)
+                    continue
+                entry.player.play()
+                entry.ended = False
+                entry.tile.set_playback_ended(False)
+                started.append(entry)
+        except OSError:
+            for entry in started:
+                entry.player.pause()
+            self._is_playing = False
+            raise
+        self._is_playing = bool(started)
+
+    def pause(self) -> None:
+        first_error: OSError | None = None
+        for entry in self._entries.values():
+            if not entry.ready:
+                continue
+            try:
+                entry.player.pause()
+            except OSError as error:
+                first_error = first_error or error
+        self._is_playing = False
+        if first_error is not None:
+            raise first_error
+
+    def stop(self) -> None:
+        first_error: OSError | None = None
+        for entry in self._entries.values():
+            if not entry.ready:
+                continue
+            try:
+                entry.player.pause()
+                entry.player.seek(0.0)
+                entry.position = 0.0
+                entry.ended = False
+                entry.tile.set_playback_ended(False)
+            except OSError as error:
+                first_error = first_error or error
+        self._is_playing = False
+        self._refresh_timeline()
+        if first_error is not None:
+            raise first_error
+
+    def seek(self, position: float) -> None:
+        if not self.is_ready:
+            raise RuntimeError("영상을 불러온 후 위치를 이동할 수 있습니다.")
+
+        target = self.timeline.seek(position)
+        first_error: OSError | None = None
+        for entry in self._entries.values():
+            entry_position = min(target, entry.duration)
+            try:
+                entry.player.seek(entry_position)
+                entry.position = entry_position
+                entry.ended = entry_position >= entry.duration
+                entry.tile.set_playback_ended(entry.ended)
+                if self._is_playing and not entry.ended:
+                    entry.player.play()
+            except OSError as error:
+                first_error = first_error or error
+        if first_error is not None:
+            raise first_error
+        self._refresh_timeline()
+
+    def set_muted(self, tile: VideoTile, muted: bool) -> None:
+        entry = self._entries.get(tile)
+        if entry is not None:
+            entry.player.set_muted(muted)
+
+    def close(self) -> None:
+        first_error: OSError | None = None
+        for entry in tuple(self._entries.values()):
+            try:
+                entry.player.close()
+            except OSError as error:
+                first_error = first_error or error
+        self._entries.clear()
+        self._is_playing = False
+        self.timeline.update([], [])
+        try:
+            self._media_engine.shutdown()
+        except OSError as error:
+            first_error = first_error or error
+        if first_error is not None:
+            raise first_error
+
+    def _refresh_timeline(self) -> None:
+        entries = [
+            entry for entry in self._entries.values() if entry.ready
+        ]
+        self.timeline.update(
+            [entry.duration for entry in entries],
+            [entry.position for entry in entries],
+        )
+
+    def _remove_failed_entry(
+        self,
+        entry: _PlaybackEntry,
+        error: OSError,
+    ) -> None:
+        self._entries.pop(entry.tile, None)
+        try:
+            entry.player.close()
+        except OSError as close_error:
+            error = OSError(f"{error} 정리 중 오류: {close_error}")
+        entry.tile.set_playback_ended(False)
+        entry.tile.set_source(None)
+        if not any(
+            current.ready and not current.ended
+            for current in self._entries.values()
+        ):
+            self._is_playing = False
+        self._on_error(entry.tile, str(error))

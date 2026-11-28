@@ -2,6 +2,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from splitview.playback.controller import PlaybackController
+from splitview.playback.timeline import format_time
+from splitview.playback.windows_media_foundation import WindowsMediaFoundation
 from splitview.ui.video_grid import VideoGrid
 from splitview.ui.video_tile import (
     DEFAULT_BOUNDARY_STYLE,
@@ -27,11 +30,19 @@ class MainWindow(ttk.Frame):
             master=self,
             value=DEFAULT_BOUNDARY_STYLE,
         )
+        self._closing = False
+        self._playback_poll_id: str | None = None
         self._configure_style()
         self._build_header()
+        self.playback_controller = PlaybackController(
+            WindowsMediaFoundation(),
+            on_error=self._show_playback_error,
+        )
         self._build_video_area()
         self._build_controls()
         self.pack(fill="both", expand=True)
+        self.master.protocol("WM_DELETE_WINDOW", self._close_application)
+        self._playback_poll_id = self.master.after(100, self._poll_playback)
 
     def set_split_count(self, count: int) -> None:
         self.video_grid.set_split_count(count)
@@ -130,6 +141,8 @@ class MainWindow(ttk.Frame):
             split_count=1,
             on_files_dropped=self._handle_file_drop,
             on_drop_error=self._show_drop_error,
+            on_mute_changed=self._set_tile_muted,
+            on_tile_removed=self._unload_tile,
         )
         self.video_grid.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
         self.rowconfigure(1, weight=1)
@@ -144,6 +157,7 @@ class MainWindow(ttk.Frame):
             text="재생",
             state="disabled",
             style="App.TButton",
+            command=self._toggle_playback,
         )
         self.play_button.grid(row=0, column=0, padx=(0, 4))
 
@@ -152,6 +166,7 @@ class MainWindow(ttk.Frame):
             text="정지",
             state="disabled",
             style="App.TButton",
+            command=self._stop_playback,
         )
         self.stop_button.grid(row=0, column=1, padx=(0, 8))
 
@@ -161,6 +176,7 @@ class MainWindow(ttk.Frame):
             to=100,
             orient="horizontal",
             state="disabled",
+            command=self._seek_timeline,
         )
         self.timeline.grid(row=0, column=2, sticky="ew", padx=8)
 
@@ -215,7 +231,10 @@ class MainWindow(ttk.Frame):
                 parent=self.master,
             )
             return
-        tile.set_source(path)
+        try:
+            self.playback_controller.load(tile, path)
+        except (OSError, RuntimeError) as error:
+            self._show_playback_error(tile, str(error))
 
     def _show_no_empty_slots(self) -> None:
         messagebox.showinfo(
@@ -230,3 +249,101 @@ class MainWindow(ttk.Frame):
             message,
             parent=self.master,
         )
+
+    def _set_tile_muted(self, tile: VideoTile, muted: bool) -> bool:
+        try:
+            self.playback_controller.set_muted(tile, muted)
+        except OSError as error:
+            self._show_playback_error(tile, str(error))
+            return False
+        return True
+
+    def _unload_tile(self, tile: VideoTile) -> None:
+        try:
+            self.playback_controller.unload(tile)
+        except OSError as error:
+            self._show_playback_error(tile, str(error))
+
+    def _toggle_playback(self) -> None:
+        try:
+            if self.playback_controller.is_playing:
+                self.playback_controller.pause()
+            else:
+                self.playback_controller.play()
+        except (OSError, RuntimeError) as error:
+            self._show_playback_error(None, str(error))
+        self._update_playback_controls()
+
+    def _stop_playback(self) -> None:
+        try:
+            self.playback_controller.stop()
+        except OSError as error:
+            self._show_playback_error(None, str(error))
+        self._update_playback_controls()
+        self._update_timeline()
+
+    def _seek_timeline(self, value: str) -> None:
+        if not self.playback_controller.is_ready:
+            return
+        try:
+            self.playback_controller.seek(float(value))
+        except (OSError, RuntimeError, ValueError) as error:
+            self._show_playback_error(None, str(error))
+
+    def _poll_playback(self) -> None:
+        if self._closing:
+            return
+        try:
+            self.playback_controller.poll()
+        except (OSError, RuntimeError, ValueError) as error:
+            self._show_playback_error(None, str(error))
+        self._update_playback_controls()
+        self._update_timeline()
+        self._playback_poll_id = self.master.after(100, self._poll_playback)
+
+    def _update_playback_controls(self) -> None:
+        ready = self.playback_controller.is_ready
+        self.play_button.configure(
+            state="normal" if ready else "disabled",
+            text="일시정지" if self.playback_controller.is_playing else "재생",
+        )
+        self.stop_button.configure(
+            state="normal" if self.playback_controller.has_media else "disabled"
+        )
+        self.timeline.configure(state="normal" if ready else "disabled")
+
+    def _update_timeline(self) -> None:
+        timeline = self.playback_controller.timeline
+        self.timeline.configure(to=max(timeline.duration, 0.01))
+        self.timeline.set(timeline.position)
+        self.time_label.configure(
+            text=(
+                f"{format_time(timeline.position)} / "
+                f"{format_time(timeline.duration)}"
+            )
+        )
+
+    def _show_playback_error(
+        self,
+        tile: VideoTile | None,
+        message: str,
+    ) -> None:
+        prefix = f"영상 {tile.slot_number}: " if tile is not None else ""
+        messagebox.showerror(
+            "재생 오류",
+            f"{prefix}{message}",
+            parent=self.master,
+        )
+
+    def _close_application(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        if self._playback_poll_id is not None:
+            self.master.after_cancel(self._playback_poll_id)
+        try:
+            self.playback_controller.close()
+        except (OSError, RuntimeError) as error:
+            self._show_playback_error(None, str(error))
+        finally:
+            self.master.destroy()

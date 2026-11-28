@@ -18,12 +18,16 @@ class VideoGrid(ttk.Frame):
         split_count: int = 1,
         on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
         on_drop_error: Callable[[str], None] | None = None,
+        on_mute_changed: Callable[[VideoTile, bool], bool | None] | None = None,
+        on_tile_removed: Callable[[VideoTile], None] | None = None,
     ) -> None:
         super().__init__(master, style="App.TFrame")
         self._slots: list[VideoSlot] = []
         self._tiles: list[VideoTile] = []
         self._on_files_dropped = on_files_dropped
         self._on_drop_error = on_drop_error
+        self._on_mute_changed = on_mute_changed
+        self._on_tile_removed = on_tile_removed
         self._boundary_style: BoundaryStyle = DEFAULT_BOUNDARY_STYLE
         self.set_split_count(split_count)
 
@@ -54,6 +58,8 @@ class VideoGrid(ttk.Frame):
 
         while len(self._slots) > count:
             tile = self._tiles.pop()
+            if self._on_tile_removed is not None:
+                self._on_tile_removed(tile)
             tile.destroy()
             self._slots.pop()
 
@@ -65,6 +71,7 @@ class VideoGrid(ttk.Frame):
                     self,
                     slot,
                     len(self._tiles) + 1,
+                    on_mute_changed=self._on_mute_changed,
                     on_files_dropped=self._on_files_dropped,
                     on_drop_error=self._on_drop_error,
                     boundary_style=self._boundary_style,

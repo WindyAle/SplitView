@@ -31,7 +31,7 @@ class VideoTile(ttk.Frame):
         master: tk.Misc,
         slot: VideoSlot,
         slot_number: int,
-        on_mute_changed: Callable[[bool], None] | None = None,
+        on_mute_changed: Callable[[VideoTile, bool], bool | None] | None = None,
         on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
         on_drop_error: Callable[[str], None] | None = None,
         boundary_style: BoundaryStyle = DEFAULT_BOUNDARY_STYLE,
@@ -88,6 +88,10 @@ class VideoTile(ttk.Frame):
 
         self.video_surface = tk.Frame(self.content, background="#000000")
         self.video_surface.pack(fill="both", expand=True)
+        self.ended_overlay = tk.Frame(
+            self.video_surface,
+            background="#000000",
+        )
         self.placeholder = ttk.Label(
             self.video_surface,
             text="영상 없음",
@@ -104,6 +108,7 @@ class VideoTile(ttk.Frame):
                 self.title_label,
                 self.mute_button,
                 self.video_surface,
+                self.ended_overlay,
                 self.placeholder,
             )
         )
@@ -111,6 +116,7 @@ class VideoTile(ttk.Frame):
     def set_source(self, source: Path | None) -> None:
         self.slot.source = source
         if source is None:
+            self.set_playback_ended(False)
             self.title_label.configure(text=f"영상 {self.slot_number}")
             self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
             self.mute_button.state(["disabled"])
@@ -121,6 +127,18 @@ class VideoTile(ttk.Frame):
         self.mute_button.state(["!disabled"])
         self._update_mute_text()
 
+    def set_playback_ended(self, ended: bool) -> None:
+        if ended:
+            self.ended_overlay.place(
+                relx=0,
+                rely=0,
+                relwidth=1,
+                relheight=1,
+            )
+            self.ended_overlay.lift()
+        else:
+            self.ended_overlay.place_forget()
+
     @property
     def slot_number(self) -> int:
         return self._slot_number
@@ -128,10 +146,14 @@ class VideoTile(ttk.Frame):
     def toggle_mute(self) -> None:
         if self.slot.source is None:
             return
-        self.slot.muted = not self.slot.muted
+        muted = not self.slot.muted
+        if (
+            self._on_mute_changed is not None
+            and self._on_mute_changed(self, muted) is False
+        ):
+            return
+        self.slot.muted = muted
         self._update_mute_text()
-        if self._on_mute_changed is not None:
-            self._on_mute_changed(self.slot.muted)
 
     def set_boundary_style(self, style: BoundaryStyle) -> None:
         if style not in ("clear", "gradient"):
