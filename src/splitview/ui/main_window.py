@@ -31,7 +31,9 @@ class MainWindow(ttk.Frame):
             value=DEFAULT_BOUNDARY_STYLE,
         )
         self._closing = False
+        self._updating_timeline = False
         self._playback_poll_id: str | None = None
+        self._video_refresh_id: str | None = None
         self._configure_style()
         self._build_header()
         self.playback_controller = PlaybackController(
@@ -43,6 +45,7 @@ class MainWindow(ttk.Frame):
         self.pack(fill="both", expand=True)
         self.master.protocol("WM_DELETE_WINDOW", self._close_application)
         self._playback_poll_id = self.master.after(100, self._poll_playback)
+        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
 
     def set_split_count(self, count: int) -> None:
         self.video_grid.set_split_count(count)
@@ -107,9 +110,8 @@ class MainWindow(ttk.Frame):
 
         self.layout_button = ttk.Menubutton(
             header,
-            text="☰",
+            text="분할",
             menu=self._layout_menu,
-            width=4,
             style="App.TMenubutton",
         )
         self.layout_button.grid(row=0, column=2, padx=(0, 6), sticky="e")
@@ -179,6 +181,11 @@ class MainWindow(ttk.Frame):
             command=self._seek_timeline,
         )
         self.timeline.grid(row=0, column=2, sticky="ew", padx=8)
+        self.timeline.bind(
+            "<Button-1>",
+            self._seek_timeline_from_click,
+            add="+",
+        )
 
         self.time_label = ttk.Label(
             controls,
@@ -272,12 +279,31 @@ class MainWindow(ttk.Frame):
         self._update_timeline()
 
     def _seek_timeline(self, value: str) -> None:
-        if not self.playback_controller.is_ready:
+        if self._updating_timeline or not self.playback_controller.is_ready:
             return
         try:
             self.playback_controller.seek(float(value))
         except (OSError, RuntimeError, ValueError) as error:
             self._show_playback_error(None, str(error))
+
+    def _seek_timeline_from_click(self, event: tk.Event) -> str | None:
+        if not self.playback_controller.is_ready:
+            return "break"
+        if "slider" in str(self.timeline.identify(event.x, event.y)).lower():
+            return None
+
+        start = self.timeline.coords(0)[0]
+        end = self.timeline.coords(self.playback_controller.timeline.duration)[0]
+        if end <= start:
+            return "break"
+        fraction = min(max((event.x - start) / (end - start), 0.0), 1.0)
+        position = self.playback_controller.timeline.duration * fraction
+        try:
+            self.playback_controller.seek(position)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._show_playback_error(None, str(error))
+        self._update_timeline()
+        return "break"
 
     def _poll_playback(self) -> None:
         if self._closing:
@@ -289,6 +315,12 @@ class MainWindow(ttk.Frame):
         self._update_playback_controls()
         self._update_timeline()
         self._playback_poll_id = self.master.after(100, self._poll_playback)
+
+    def _refresh_video_frames(self) -> None:
+        if self._closing:
+            return
+        self.playback_controller.refresh_video_frames()
+        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
 
     def _update_playback_controls(self) -> None:
         ready = self.playback_controller.is_ready
@@ -303,8 +335,12 @@ class MainWindow(ttk.Frame):
 
     def _update_timeline(self) -> None:
         timeline = self.playback_controller.timeline
-        self.timeline.configure(to=max(timeline.duration, 0.01))
-        self.timeline.set(timeline.position)
+        self._updating_timeline = True
+        try:
+            self.timeline.configure(to=max(timeline.duration, 0.01))
+            self.timeline.set(timeline.position)
+        finally:
+            self._updating_timeline = False
         self.time_label.configure(
             text=(
                 f"{format_time(timeline.position)} / "
@@ -330,6 +366,8 @@ class MainWindow(ttk.Frame):
         self._closing = True
         if self._playback_poll_id is not None:
             self.master.after_cancel(self._playback_poll_id)
+        if self._video_refresh_id is not None:
+            self.master.after_cancel(self._video_refresh_id)
         try:
             self.playback_controller.close()
         except (OSError, RuntimeError) as error:

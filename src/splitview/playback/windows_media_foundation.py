@@ -47,6 +47,11 @@ MEDIA_ENGINE_FACTORY_IID = GUID.parse("4d645ace-26aa-4688-9be1-df3516990b93")
 MEDIA_ENGINE_FACTORY_CLSID = GUID.parse("b44392da-499b-446b-a4cb-005fead0e6d5")
 MEDIA_ENGINE_CALLBACK = GUID.parse("c60381b8-83a4-41f8-a3d0-de05076849a9")
 MEDIA_ENGINE_PLAYBACK_HWND = GUID.parse("d988879b-67c9-4d92-baa7-6eadd446039d")
+MEDIA_ENGINE_EX_IID = GUID.parse("83015ead-b1e6-40d0-a98a-37145ffe1ad1")
+MEDIA_ENGINE_EX_UPDATE_VIDEO_STREAM_INDEX = 47
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
 
 # Media Engine needs Unicode URL characters left literal, not UTF-8 percent-encoded.
 _NON_ASCII_URI_ESCAPES = re.compile(r"(?:%[89A-F][0-9A-F])+", re.IGNORECASE)
@@ -150,6 +155,8 @@ class _MediaEngineCallback:
 
     def release(self) -> int:
         self.reference_count -= 1
+        if self.reference_count == 0:
+            _callback_owners.pop(self.address, None)
         return self.reference_count
 
 
@@ -188,10 +195,13 @@ class WindowsMediaEnginePlayer:
         path: Path,
     ) -> None:
         self._manager = manager
+        self._hwnd = hwnd
         self._engine = VOID_P()
+        self._engine_ex = VOID_P()
         self._attributes = VOID_P()
         self._factory = VOID_P()
         self._callback = _MediaEngineCallback()
+        self._callback_reference_released = False
         try:
             self._create_engine(hwnd, path)
         except Exception:
@@ -250,6 +260,23 @@ class WindowsMediaEnginePlayer:
             ),
             "IMFMediaEngineClassFactory.CreateInstance",
         )
+        _check_hresult(
+            _com_method(
+                self._engine,
+                0,
+                HRESULT,
+                [
+                    ctypes.POINTER(GUID),
+                    ctypes.POINTER(VOID_P),
+                ],
+                ctypes.byref(MEDIA_ENGINE_EX_IID),
+                ctypes.byref(self._engine_ex),
+            ),
+            "IMFMediaEngine.QueryInterface(IMFMediaEngineEx)",
+        )
+        self.set_source(path)
+
+    def set_source(self, path: Path) -> None:
         source = self._manager._oleaut32.SysAllocString(
             _media_engine_file_uri(path)
         )
@@ -302,6 +329,62 @@ class WindowsMediaEnginePlayer:
     def is_ended(self) -> bool:
         return bool(self._call(27, BOOL))
 
+    @property
+    def native_video_size(self) -> tuple[int, int]:
+        width = DWORD()
+        height = DWORD()
+        _check_hresult(
+            self._call(
+                40,
+                HRESULT,
+                [ctypes.POINTER(DWORD), ctypes.POINTER(DWORD)],
+                ctypes.byref(width),
+                ctypes.byref(height),
+            ),
+            "IMFMediaEngine.GetNativeVideoSize",
+        )
+        return int(width.value), int(height.value)
+
+    def update_video_stream(self) -> None:
+        _check_hresult(
+            _com_method(
+                self._engine_ex,
+                MEDIA_ENGINE_EX_UPDATE_VIDEO_STREAM_INDEX,
+                HRESULT,
+                [
+                    VOID_P,
+                    ctypes.POINTER(wintypes.RECT),
+                    VOID_P,
+                ],
+                None,
+                None,
+                None,
+            ),
+            "IMFMediaEngineEx.UpdateVideoStream",
+        )
+
+    def set_video_window_rect(
+        self,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        if destination is None:
+            return
+        left, top, right, bottom = destination
+        positioned = self._manager._user32.SetWindowPos(
+            self._hwnd,
+            None,
+            left,
+            top,
+            right - left,
+            bottom - top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        if not positioned:
+            raise MediaFoundationError(
+                "SetWindowPos(video output) failed: "
+                f"{ctypes.WinError(ctypes.get_last_error())}"
+            )
+
     def play(self) -> None:
         _check_hresult(self._call(32, HRESULT), "IMFMediaEngine.Play")
 
@@ -336,6 +419,9 @@ class WindowsMediaEnginePlayer:
             except OSError as error:
                 first_error = error
             finally:
+                if self._engine_ex:
+                    self._release(self._engine_ex)
+                    self._engine_ex = VOID_P()
                 self._release(self._engine)
                 self._engine = VOID_P()
         if self._factory:
@@ -344,7 +430,9 @@ class WindowsMediaEnginePlayer:
         if self._attributes:
             self._release(self._attributes)
             self._attributes = VOID_P()
-        _callback_owners.pop(self._callback.address, None)
+        if not self._callback_reference_released:
+            self._callback.release()
+            self._callback_reference_released = True
         if first_error is not None:
             raise first_error
 
@@ -358,6 +446,7 @@ class WindowsMediaFoundation:
         self._mfplat = None
         self._ole32 = None
         self._oleaut32 = None
+        self._user32 = None
         self._com_initialized = False
         self._mf_started = False
         self._thread_id: int | None = None
@@ -413,6 +502,7 @@ class WindowsMediaFoundation:
         self._mfplat = ctypes.WinDLL("mfplat.dll")
         self._ole32 = ctypes.WinDLL("ole32.dll")
         self._oleaut32 = ctypes.WinDLL("oleaut32.dll")
+        self._user32 = ctypes.WinDLL("user32.dll", use_last_error=True)
         self._configure_functions()
         result = self._ole32.CoInitializeEx(None, COINIT_MULTITHREADED)
         if result == RPC_E_CHANGED_MODE:
@@ -463,3 +553,13 @@ class WindowsMediaFoundation:
         self._oleaut32.SysAllocString.restype = VOID_P
         self._oleaut32.SysFreeString.argtypes = [VOID_P]
         self._oleaut32.SysFreeString.restype = None
+        self._user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        self._user32.SetWindowPos.restype = wintypes.BOOL
