@@ -4,7 +4,11 @@ from pathlib import Path
 from typing import Callable
 
 from splitview.models.video_slot import VideoSlot
-from splitview.ui.video_tile import VideoTile
+from splitview.ui.video_tile import (
+    DEFAULT_BOUNDARY_STYLE,
+    BoundaryStyle,
+    VideoTile,
+)
 
 
 class VideoGrid(ttk.Frame):
@@ -20,6 +24,7 @@ class VideoGrid(ttk.Frame):
         self._tiles: list[VideoTile] = []
         self._on_files_dropped = on_files_dropped
         self._on_drop_error = on_drop_error
+        self._boundary_style: BoundaryStyle = DEFAULT_BOUNDARY_STYLE
         self.set_split_count(split_count)
 
     @property
@@ -35,6 +40,13 @@ class VideoGrid(ttk.Frame):
             (tile for tile in self._tiles if tile.slot.source is None),
             None,
         )
+
+    def set_boundary_style(self, style: BoundaryStyle) -> None:
+        if style not in ("clear", "gradient"):
+            raise ValueError("Boundary style must be 'clear' or 'gradient'.")
+        self._boundary_style = style
+        for tile in self._tiles:
+            tile.set_boundary_style(style)
 
     def set_split_count(self, count: int) -> None:
         if isinstance(count, bool) or not isinstance(count, int) or count not in range(1, 5):
@@ -55,6 +67,7 @@ class VideoGrid(ttk.Frame):
                     len(self._tiles) + 1,
                     on_files_dropped=self._on_files_dropped,
                     on_drop_error=self._on_drop_error,
+                    boundary_style=self._boundary_style,
                 )
             )
 

@@ -3,7 +3,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from splitview.ui.video_grid import VideoGrid
-from splitview.ui.video_tile import VideoTile
+from splitview.ui.video_tile import (
+    DEFAULT_BOUNDARY_STYLE,
+    BoundaryStyle,
+    VideoTile,
+)
 
 
 SUPPORTED_VIDEO_EXTENSIONS = {".mp4"}
@@ -19,6 +23,10 @@ class MainWindow(ttk.Frame):
         self.master.configure(background="#202124")
 
         self._split_value = tk.IntVar(master=self, value=1)
+        self._boundary_style_value = tk.StringVar(
+            master=self,
+            value=DEFAULT_BOUNDARY_STYLE,
+        )
         self._configure_style()
         self._build_header()
         self._build_video_area()
@@ -28,6 +36,10 @@ class MainWindow(ttk.Frame):
     def set_split_count(self, count: int) -> None:
         self.video_grid.set_split_count(count)
         self._split_value.set(count)
+
+    def set_boundary_style(self, style: BoundaryStyle) -> None:
+        self.video_grid.set_boundary_style(style)
+        self._boundary_style_value.set(style)
 
     def _configure_style(self) -> None:
         style = ttk.Style(self.master)
@@ -89,7 +101,27 @@ class MainWindow(ttk.Frame):
             width=4,
             style="App.TMenubutton",
         )
-        self.layout_button.grid(row=0, column=2, sticky="e")
+        self.layout_button.grid(row=0, column=2, padx=(0, 6), sticky="e")
+        self._boundary_menu = tk.Menu(header, tearoff=False)
+        self._boundary_menu.add_radiobutton(
+            label="명확한 경계",
+            variable=self._boundary_style_value,
+            value="clear",
+            command=lambda: self.set_boundary_style("clear"),
+        )
+        self._boundary_menu.add_radiobutton(
+            label="그라데이션",
+            variable=self._boundary_style_value,
+            value="gradient",
+            command=lambda: self.set_boundary_style("gradient"),
+        )
+        self.boundary_button = ttk.Menubutton(
+            header,
+            text="경계",
+            menu=self._boundary_menu,
+            style="App.TMenubutton",
+        )
+        self.boundary_button.grid(row=0, column=3, sticky="e")
         self.columnconfigure(0, weight=1)
 
     def _build_video_area(self) -> None:
