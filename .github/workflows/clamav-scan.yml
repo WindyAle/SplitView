@@ -1,0 +1,173 @@
+name: ClamAV malware scan
+
+on:
+  push:
+  pull_request:
+  release:
+    types: [published, edited]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan-repository:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install ClamAV and update signatures
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clamav clamav-freshclam
+          sudo freshclam
+
+      - name: Scan repository files
+        run: |
+          clamscan \
+            --recursive \
+            --infected \
+            --no-summary \
+            --exclude-dir='(^|/)\.git(/|$)' \
+            "$GITHUB_WORKSPACE"
+
+  scan-release-assets:
+    if: github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: clamav-release-scan-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Read release executable metadata
+        id: metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/releases" \
+            > "$RUNNER_TEMP/releases.json"
+
+          mkdir -p "$RUNNER_TEMP/clamav-release-state"
+          printf '{}\n' > "$RUNNER_TEMP/clamav-release-state/scanned.json"
+
+          python - "$RUNNER_TEMP/releases.json" \
+            "$RUNNER_TEMP/current-release-state.json" \
+            "$GITHUB_OUTPUT" <<'PY'
+          import hashlib
+          import json
+          import sys
+
+          releases_path, current_path, output_path = sys.argv[1:]
+          with open(releases_path, encoding="utf-8") as file:
+              pages = json.load(file)
+          if not isinstance(pages, list):
+              raise SystemExit("GitHub release API returned an unexpected response.")
+
+          releases = [
+              release
+              for page in pages
+              for release in (page if isinstance(page, list) else [page])
+          ]
+          current = {}
+          for release in releases:
+              if release.get("draft"):
+                  continue
+              assets = [
+                  {
+                      key: asset.get(key)
+                      for key in ("id", "name", "size", "updated_at", "digest")
+                  }
+                  for asset in release.get("assets", [])
+                  if asset.get("name", "").endswith(".exe")
+              ]
+              if not assets:
+                  continue
+
+              assets.sort(key=lambda asset: (asset["id"] or 0, asset["name"] or ""))
+              serialized_assets = json.dumps(
+                  assets, sort_keys=True, separators=(",", ":")
+              )
+              current[release["tag_name"]] = hashlib.sha256(
+                  serialized_assets.encode("utf-8")
+              ).hexdigest()
+
+          serialized_state = json.dumps(
+              current, sort_keys=True, separators=(",", ":")
+          )
+          with open(current_path, "w", encoding="utf-8") as file:
+              file.write(serialized_state)
+
+          cache_key = hashlib.sha256(serialized_state.encode("utf-8")).hexdigest()
+          with open(output_path, "a", encoding="utf-8") as file:
+              file.write(f"cache-key={cache_key}\n")
+          PY
+
+      - name: Restore previous clean scan state
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/clamav-release-state
+          key: clamav-release-state-${{ steps.metadata.outputs.cache-key }}
+          restore-keys: clamav-release-state-
+
+      - name: Find new or updated releases
+        id: changed
+        run: |
+          python - "$RUNNER_TEMP/current-release-state.json" \
+            "$RUNNER_TEMP/clamav-release-state/scanned.json" \
+            "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          current_path, scanned_path, output_path = sys.argv[1:]
+          with open(current_path, encoding="utf-8") as file:
+              current = json.load(file)
+          with open(scanned_path, encoding="utf-8") as file:
+              scanned = json.load(file)
+
+          changed = sorted(
+              tag
+              for tag, fingerprint in current.items()
+              if scanned.get(tag) != fingerprint
+          )
+          with open(output_path, "a", encoding="utf-8") as file:
+              file.write(f"tags={json.dumps(changed, separators=(',', ':'))}\n")
+          print(f"Releases requiring a scan: {len(changed)}")
+          PY
+
+      - name: Download and scan new or updated release assets
+        if: steps.changed.outputs.tags != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGED_TAGS: ${{ steps.changed.outputs.tags }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clamav clamav-freshclam
+          sudo freshclam
+
+          asset_root="$RUNNER_TEMP/release-assets"
+          mkdir -p "$asset_root"
+          while IFS= read -r tag; do
+            destination="$asset_root/$tag"
+            mkdir -p "$destination"
+            gh release download "$tag" --pattern '*.exe' --dir "$destination"
+            clamscan --recursive --infected --no-summary "$destination"
+          done < <(python -c 'import json, os; print("\n".join(json.loads(os.environ["CHANGED_TAGS"])))')
+
+      - name: Update clean scan state
+        run: cp "$RUNNER_TEMP/current-release-state.json" "$RUNNER_TEMP/clamav-release-state/scanned.json"
+
+      - name: Save clean scan state
+        if: success() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/clamav-release-state
+          key: clamav-release-state-${{ steps.metadata.outputs.cache-key }}
