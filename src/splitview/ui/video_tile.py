@@ -11,6 +11,28 @@ from splitview.ui.windows_file_drop import WindowsFileDropTarget
 
 BoundaryStyle = Literal["clear", "gradient"]
 DEFAULT_BOUNDARY_STYLE: BoundaryStyle = "clear"
+VideoRect = tuple[int, int, int, int]
+
+
+def _video_rectangle(
+    viewport_width: int,
+    viewport_height: int,
+    video_width: int,
+    video_height: int,
+) -> VideoRect | None:
+    if min(viewport_width, viewport_height, video_width, video_height) <= 0:
+        return None
+
+    scale = (
+        viewport_width / video_width
+        if video_width >= video_height
+        else viewport_height / video_height
+    )
+    width = video_width * scale
+    height = video_height * scale
+    left = round((viewport_width - width) / 2)
+    top = round((viewport_height - height) / 2)
+    return left, top, left + round(width), top + round(height)
 
 
 class VideoTile(ttk.Frame):
@@ -23,6 +45,9 @@ class VideoTile(ttk.Frame):
         on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
         on_drop_error: Callable[[str], None] | None = None,
         boundary_style: BoundaryStyle = DEFAULT_BOUNDARY_STYLE,
+        on_video_rect_changed: (
+            Callable[[VideoTile, VideoRect | None], None] | None
+        ) = None,
     ) -> None:
         super().__init__(
             master,
@@ -34,7 +59,10 @@ class VideoTile(ttk.Frame):
         self._on_mute_changed = on_mute_changed
         self._on_files_dropped = on_files_dropped
         self._on_drop_error = on_drop_error
+        self._on_video_rect_changed = on_video_rect_changed
         self._drop_targets: list[WindowsFileDropTarget] = []
+        self._video_size: tuple[int, int] | None = None
+        self._video_rect: VideoRect | None = None
 
         self.boundary_canvas = tk.Canvas(
             self,
@@ -76,6 +104,7 @@ class VideoTile(ttk.Frame):
 
         self.video_surface = tk.Frame(self.content, background="#000000")
         self.video_surface.pack(fill="both", expand=True)
+        self.video_surface.bind("<Configure>", self._on_video_surface_configure)
         self.ended_overlay = tk.Frame(
             self.video_surface,
             background="#000000",
@@ -103,6 +132,8 @@ class VideoTile(ttk.Frame):
 
     def set_source(self, source: Path | None) -> None:
         self.slot.source = source
+        self._video_size = None
+        self._update_video_view()
         if source is None:
             self.set_playback_ended(False)
             self.title_label.configure(text=f"영상 {self.slot_number}")
@@ -114,6 +145,16 @@ class VideoTile(ttk.Frame):
         self.placeholder.place_forget()
         self.mute_button.state(["!disabled"])
         self._update_mute_text()
+
+    def set_video_size(self, width: int, height: int) -> None:
+        if width <= 0 or height <= 0:
+            raise ValueError("Video dimensions must be positive.")
+        self._video_size = (width, height)
+        self._update_video_view()
+
+    @property
+    def video_rect(self) -> VideoRect | None:
+        return self._video_rect
 
     def set_playback_ended(self, ended: bool) -> None:
         if ended:
@@ -201,3 +242,21 @@ class VideoTile(ttk.Frame):
         self.mute_button.configure(
             text="음소거 해제" if self.slot.muted else "음소거"
         )
+
+    def _on_video_surface_configure(self, _event: tk.Event) -> None:
+        self._update_video_view()
+
+    def _update_video_view(self) -> None:
+        if self._video_size is None:
+            rect = None
+        else:
+            rect = _video_rectangle(
+                self.video_surface.winfo_width(),
+                self.video_surface.winfo_height(),
+                *self._video_size,
+            )
+        if rect == self._video_rect:
+            return
+        self._video_rect = rect
+        if self._on_video_rect_changed is not None:
+            self._on_video_rect_changed(self, rect)

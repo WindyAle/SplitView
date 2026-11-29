@@ -145,9 +145,17 @@ class MainWindow(ttk.Frame):
             on_drop_error=self._show_drop_error,
             on_mute_changed=self._set_tile_muted,
             on_tile_removed=self._unload_tile,
+            on_video_rect_changed=self._update_video_output,
         )
         self.video_grid.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
         self.rowconfigure(1, weight=1)
+
+    def _update_video_output(
+        self,
+        tile: VideoTile,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        self.playback_controller.update_video_stream(tile, destination)
 
     def _build_controls(self) -> None:
         controls = ttk.Frame(self, style="Toolbar.TFrame", padding=(8, 6))

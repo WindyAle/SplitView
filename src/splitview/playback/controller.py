@@ -15,6 +15,12 @@ class MediaPlayer(Protocol):
     has_video: bool
     is_seeking: bool
     is_ended: bool
+    native_video_size: tuple[int, int]
+
+    def update_video_stream(
+        self,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None: ...
 
     def play(self) -> None: ...
 
@@ -125,11 +131,16 @@ class PlaybackController:
                         duration = entry.player.duration
                         if not math.isfinite(duration) or duration <= 0:
                             raise OSError("영상 길이를 확인할 수 없습니다.")
+                        video_width, video_height = entry.player.native_video_size
+                        if video_width <= 0 or video_height <= 0:
+                            raise OSError("영상 크기를 확인할 수 없습니다.")
+                        entry.tile.set_video_size(video_width, video_height)
                         entry.ready = True
                         entry.duration = duration
                         entry.position = entry.player.current_time
                         if not math.isfinite(entry.position):
                             raise OSError("영상 재생 위치를 확인할 수 없습니다.")
+                        entry.player.update_video_stream(entry.tile.video_rect)
                         if self._is_playing:
                             entry.player.play()
                     elif now - entry.load_started_at > self.LOAD_TIMEOUT_SECONDS:
@@ -167,6 +178,19 @@ class PlaybackController:
             self._autoplay_pending = False
             self.play()
         self._refresh_timeline()
+
+    def update_video_stream(
+        self,
+        tile: VideoTile,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        entry = self._entries.get(tile)
+        if entry is None or not entry.ready:
+            return
+        try:
+            entry.player.update_video_stream(destination)
+        except OSError as error:
+            self._remove_failed_entry(entry, error)
 
     def play(self) -> None:
         if not self.is_ready:

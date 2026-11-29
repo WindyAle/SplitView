@@ -7,6 +7,7 @@ from splitview.models.video_slot import VideoSlot
 from splitview.ui.video_tile import (
     DEFAULT_BOUNDARY_STYLE,
     BoundaryStyle,
+    VideoRect,
     VideoTile,
 )
 
@@ -23,6 +24,9 @@ class VideoGrid(ttk.Frame):
         on_drop_error: Callable[[str], None] | None = None,
         on_mute_changed: Callable[[VideoTile, bool], bool | None] | None = None,
         on_tile_removed: Callable[[VideoTile], None] | None = None,
+        on_video_rect_changed: (
+            Callable[[VideoTile, VideoRect | None], None] | None
+        ) = None,
     ) -> None:
         super().__init__(master, style="App.TFrame")
         self._slots: list[VideoSlot] = []
@@ -31,6 +35,7 @@ class VideoGrid(ttk.Frame):
         self._on_drop_error = on_drop_error
         self._on_mute_changed = on_mute_changed
         self._on_tile_removed = on_tile_removed
+        self._on_video_rect_changed = on_video_rect_changed
         self._boundary_style: BoundaryStyle = DEFAULT_BOUNDARY_STYLE
         self._split_count = 0
         self._column_ratio = 0.5
@@ -89,6 +94,7 @@ class VideoGrid(ttk.Frame):
                     on_files_dropped=self._on_files_dropped,
                     on_drop_error=self._on_drop_error,
                     boundary_style=self._boundary_style,
+                    on_video_rect_changed=self._on_video_rect_changed,
                 )
             )
 
