@@ -1,4 +1,3 @@
-from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable
@@ -20,8 +19,6 @@ class VideoGrid(ttk.Frame):
         self,
         master: tk.Misc,
         split_count: int = 1,
-        on_files_dropped: Callable[[VideoTile, list[Path]], None] | None = None,
-        on_drop_error: Callable[[str], None] | None = None,
         on_mute_changed: Callable[[VideoTile, bool], bool | None] | None = None,
         on_tile_removed: Callable[[VideoTile], None] | None = None,
         on_video_rect_changed: (
@@ -31,8 +28,6 @@ class VideoGrid(ttk.Frame):
         super().__init__(master, style="App.TFrame")
         self._slots: list[VideoSlot] = []
         self._tiles: list[VideoTile] = []
-        self._on_files_dropped = on_files_dropped
-        self._on_drop_error = on_drop_error
         self._on_mute_changed = on_mute_changed
         self._on_tile_removed = on_tile_removed
         self._on_video_rect_changed = on_video_rect_changed
@@ -91,8 +86,6 @@ class VideoGrid(ttk.Frame):
                     slot,
                     len(self._tiles) + 1,
                     on_mute_changed=self._on_mute_changed,
-                    on_files_dropped=self._on_files_dropped,
-                    on_drop_error=self._on_drop_error,
                     boundary_style=self._boundary_style,
                     on_video_rect_changed=self._on_video_rect_changed,
                 )

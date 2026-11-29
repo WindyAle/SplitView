@@ -141,8 +141,6 @@ class MainWindow(ttk.Frame):
         self.video_grid = VideoGrid(
             self,
             split_count=1,
-            on_files_dropped=self._handle_file_drop,
-            on_drop_error=self._show_drop_error,
             on_mute_changed=self._set_tile_muted,
             on_tile_removed=self._unload_tile,
             on_video_rect_changed=self._update_video_output,
@@ -221,12 +219,6 @@ class MainWindow(ttk.Frame):
             return
         self._assign_file(tile, Path(selected_file))
 
-    def _handle_file_drop(self, tile: VideoTile, paths: list[Path]) -> None:
-        if len(paths) != 1:
-            self._show_drop_error("한 번에 하나의 영상 파일만 드롭할 수 있습니다.")
-            return
-        self._assign_file(tile, paths[0])
-
     def _assign_file(self, tile: VideoTile, path: Path) -> None:
         if path.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
             messagebox.showerror(
@@ -246,13 +238,6 @@ class MainWindow(ttk.Frame):
             self.playback_controller.load(tile, path)
         except (OSError, RuntimeError) as error:
             self._show_playback_error(tile, str(error))
-
-    def _show_drop_error(self, message: str) -> None:
-        messagebox.showerror(
-            "파일 드롭 오류",
-            message,
-            parent=self.master,
-        )
 
     def _set_tile_muted(self, tile: VideoTile, muted: bool) -> bool:
         try:
