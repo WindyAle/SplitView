@@ -33,7 +33,6 @@ class MainWindow(ttk.Frame):
         self._closing = False
         self._updating_timeline = False
         self._playback_poll_id: str | None = None
-        self._video_refresh_id: str | None = None
         self._configure_style()
         self._build_header()
         self.playback_controller = PlaybackController(
@@ -47,7 +46,6 @@ class MainWindow(ttk.Frame):
         self.master.bind("<space>", self._on_space_key, add="+")
         self.master.bind("<BackSpace>", self._on_backspace_key, add="+")
         self._playback_poll_id = self.master.after(100, self._poll_playback)
-        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
 
     def set_split_count(self, count: int) -> None:
         self.video_grid.set_split_count(count)
@@ -341,12 +339,6 @@ class MainWindow(ttk.Frame):
         self._update_timeline()
         self._playback_poll_id = self.master.after(100, self._poll_playback)
 
-    def _refresh_video_frames(self) -> None:
-        if self._closing:
-            return
-        self.playback_controller.refresh_video_frames()
-        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
-
     def _update_playback_controls(self) -> None:
         ready = self.playback_controller.is_ready
         self.play_button.configure(
@@ -391,8 +383,6 @@ class MainWindow(ttk.Frame):
         self._closing = True
         if self._playback_poll_id is not None:
             self.master.after_cancel(self._playback_poll_id)
-        if self._video_refresh_id is not None:
-            self.master.after_cancel(self._video_refresh_id)
         try:
             self.playback_controller.close()
         except (OSError, RuntimeError) as error:
