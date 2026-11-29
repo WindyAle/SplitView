@@ -12,8 +12,6 @@ from splitview.ui.windows_file_drop import WindowsFileDropTarget
 BoundaryStyle = Literal["clear", "gradient"]
 DEFAULT_BOUNDARY_STYLE: BoundaryStyle = "clear"
 VideoRect = tuple[int, int, int, int]
-MAX_VIDEO_ZOOM = 4.0
-VIDEO_ZOOM_STEP = 1.1
 
 
 def _video_rectangle(
@@ -21,9 +19,6 @@ def _video_rectangle(
     viewport_height: int,
     video_width: int,
     video_height: int,
-    zoom: float,
-    pan_x: float,
-    pan_y: float,
 ) -> VideoRect | None:
     if min(viewport_width, viewport_height, video_width, video_height) <= 0:
         return None
@@ -32,10 +27,10 @@ def _video_rectangle(
         viewport_width / video_width,
         viewport_height / video_height,
     )
-    width = video_width * scale * zoom
-    height = video_height * scale * zoom
-    left = round((viewport_width - width) / 2 + pan_x)
-    top = round((viewport_height - height) / 2 + pan_y)
+    width = video_width * scale
+    height = video_height * scale
+    left = round((viewport_width - width) / 2)
+    top = round((viewport_height - height) / 2)
     return left, top, left + round(width), top + round(height)
 
 
@@ -63,10 +58,6 @@ class VideoTile(ttk.Frame):
         self._drop_targets: list[WindowsFileDropTarget] = []
         self._video_size: tuple[int, int] | None = None
         self._video_rect: VideoRect | None = None
-        self._zoom = 1.0
-        self._pan_x = 0.0
-        self._pan_y = 0.0
-        self._pan_origin: tuple[int, int, float, float] | None = None
 
         self.boundary_canvas = tk.Canvas(
             self,
@@ -127,16 +118,6 @@ class VideoTile(ttk.Frame):
         )
         self.placeholder.place(relx=0.5, rely=0.5, anchor="center")
         self.video_surface.bind("<Configure>", self._on_video_surface_configure)
-        for widget in (
-            self.video_surface,
-            self.video_output,
-            self.ended_overlay,
-            self.placeholder,
-        ):
-            widget.bind("<MouseWheel>", self._on_mousewheel)
-            widget.bind("<ButtonPress-1>", self._on_pan_start)
-            widget.bind("<B1-Motion>", self._on_pan_motion)
-            widget.bind("<ButtonRelease-1>", self._on_pan_end)
         self._register_file_drop_targets(
             (
                 self,
@@ -156,10 +137,6 @@ class VideoTile(ttk.Frame):
         self.slot.source = source
         self._video_size = None
         self._video_rect = None
-        self._zoom = 1.0
-        self._pan_x = 0.0
-        self._pan_y = 0.0
-        self._pan_origin = None
         self.prepare_video_output()
         if source is None:
             self.set_playback_ended(False)
@@ -174,7 +151,14 @@ class VideoTile(ttk.Frame):
         self._update_mute_text()
 
     def prepare_video_output(self) -> None:
-        self.video_output.place(x=0, y=0, relwidth=1, relheight=1)
+        self.video_output.place(
+            x=0,
+            y=0,
+            width=0,
+            height=0,
+            relwidth=1,
+            relheight=1,
+        )
         self.video_output.update_idletasks()
 
     def set_video_size(self, width: int, height: int) -> None:
@@ -186,6 +170,13 @@ class VideoTile(ttk.Frame):
     @property
     def video_rect(self) -> VideoRect | None:
         return self._video_rect
+
+    @property
+    def video_output_rect(self) -> VideoRect | None:
+        rect = self._video_rect
+        if rect is None:
+            return None
+        return 0, 0, rect[2] - rect[0], rect[3] - rect[1]
 
     def set_playback_ended(self, ended: bool) -> None:
         if ended:
@@ -258,6 +249,7 @@ class VideoTile(ttk.Frame):
                     widget.winfo_id(),
                     self._handle_files_dropped,
                     self._on_drop_error,
+                    lambda callback: self.after_idle(callback),
                 )
             )
 
@@ -287,109 +279,24 @@ class VideoTile(ttk.Frame):
             width,
             height,
             *self._video_size,
-            self._zoom,
-            self._pan_x,
-            self._pan_y,
         )
         self._video_rect = rect
-
-    def _on_mousewheel(self, event: tk.Event) -> str:
-        if not self._video_size or event.delta == 0:
-            return "break"
-
-        zoom = min(
-            max(
-                self._zoom * VIDEO_ZOOM_STEP ** (event.delta / 120),
-                1.0,
-            ),
-            MAX_VIDEO_ZOOM,
-        )
-        if zoom == self._zoom:
-            return "break"
-
-        cursor_x = event.x_root - self.video_surface.winfo_rootx()
-        cursor_y = event.y_root - self.video_surface.winfo_rooty()
-        self._zoom_at(zoom, cursor_x, cursor_y)
-        return "break"
-
-    def _zoom_at(self, zoom: float, cursor_x: float, cursor_y: float) -> None:
-        if self._video_size is None or self._zoom <= 0:
+        if rect is None:
+            self.video_output.place(
+                x=0,
+                y=0,
+                width=0,
+                height=0,
+                relwidth=1,
+                relheight=1,
+            )
             return
-
-        viewport_width = self.video_surface.winfo_width()
-        viewport_height = self.video_surface.winfo_height()
-        current_rect = _video_rectangle(
-            viewport_width,
-            viewport_height,
-            *self._video_size,
-            self._zoom,
-            self._pan_x,
-            self._pan_y,
+        left, top, right, bottom = rect
+        self.video_output.place(
+            x=left,
+            y=top,
+            width=right - left,
+            height=bottom - top,
+            relwidth=0,
+            relheight=0,
         )
-        if current_rect is None:
-            return
-
-        current_width = current_rect[2] - current_rect[0]
-        current_height = current_rect[3] - current_rect[1]
-        if current_width <= 0 or current_height <= 0:
-            return
-        anchor_x = min(max((cursor_x - current_rect[0]) / current_width, 0), 1)
-        anchor_y = min(max((cursor_y - current_rect[1]) / current_height, 0), 1)
-        scale = min(
-            viewport_width / self._video_size[0],
-            viewport_height / self._video_size[1],
-        )
-        width = self._video_size[0] * scale * zoom
-        height = self._video_size[1] * scale * zoom
-        left = cursor_x - anchor_x * width
-        top = cursor_y - anchor_y * height
-        self._zoom = zoom
-        self._pan_x = left - (viewport_width - width) / 2
-        self._pan_y = top - (viewport_height - height) / 2
-        self._clamp_pan(viewport_width, viewport_height, scale)
-        self._update_video_view()
-
-    def _on_pan_start(self, event: tk.Event) -> str | None:
-        if self._zoom <= 1.0 or self._video_size is None:
-            return None
-        self._pan_origin = (
-            event.x_root,
-            event.y_root,
-            self._pan_x,
-            self._pan_y,
-        )
-        return "break"
-
-    def _on_pan_motion(self, event: tk.Event) -> str | None:
-        if self._pan_origin is None or self._video_size is None:
-            return None
-        start_x, start_y, pan_x, pan_y = self._pan_origin
-        self._pan_x = pan_x + event.x_root - start_x
-        self._pan_y = pan_y + event.y_root - start_y
-        viewport_width = self.video_surface.winfo_width()
-        viewport_height = self.video_surface.winfo_height()
-        scale = min(
-            viewport_width / self._video_size[0],
-            viewport_height / self._video_size[1],
-        )
-        self._clamp_pan(viewport_width, viewport_height, scale)
-        self._update_video_view()
-        return "break"
-
-    def _on_pan_end(self, _event: tk.Event) -> str | None:
-        if self._pan_origin is None:
-            return None
-        self._pan_origin = None
-        return "break"
-
-    def _clamp_pan(
-        self,
-        viewport_width: int,
-        viewport_height: int,
-        scale: float,
-    ) -> None:
-        video_width, video_height = self._video_size or (0, 0)
-        max_x = abs(video_width * scale * self._zoom - viewport_width) / 2
-        max_y = abs(video_height * scale * self._zoom - viewport_height) / 2
-        self._pan_x = min(max(self._pan_x, -max_x), max_x)
-        self._pan_y = min(max(self._pan_y, -max_y), max_y)

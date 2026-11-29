@@ -44,6 +44,8 @@ class MainWindow(ttk.Frame):
         self._build_controls()
         self.pack(fill="both", expand=True)
         self.master.protocol("WM_DELETE_WINDOW", self._close_application)
+        self.master.bind("<space>", self._on_space_key, add="+")
+        self.master.bind("<BackSpace>", self._on_backspace_key, add="+")
         self._playback_poll_id = self.master.after(100, self._poll_playback)
         self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
 
@@ -269,6 +271,29 @@ class MainWindow(ttk.Frame):
         except (OSError, RuntimeError) as error:
             self._show_playback_error(None, str(error))
         self._update_playback_controls()
+
+    def _on_space_key(self, _event: tk.Event) -> str:
+        focus = self.master.focus_get()
+        if focus is not None and focus.winfo_class() in {
+            "Button",
+            "TButton",
+            "Menubutton",
+            "TMenubutton",
+        }:
+            return "break"
+        if self.playback_controller.is_ready:
+            self._toggle_playback()
+        return "break"
+
+    def _on_backspace_key(self, _event: tk.Event) -> str:
+        if not self.playback_controller.is_ready:
+            return "break"
+        try:
+            self.playback_controller.seek(0.0)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._show_playback_error(None, str(error))
+        self._update_timeline()
+        return "break"
 
     def _stop_playback(self) -> None:
         try:

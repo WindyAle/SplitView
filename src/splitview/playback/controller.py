@@ -17,14 +17,12 @@ class MediaPlayer(Protocol):
     is_ended: bool
     native_video_size: tuple[int, int]
 
-    def update_video_stream(self) -> None: ...
-
-    def set_source(self, path: Path) -> None: ...
-
-    def set_video_window_rect(
+    def update_video_stream(
         self,
         destination: tuple[int, int, int, int] | None,
     ) -> None: ...
+
+    def set_source(self, path: Path) -> None: ...
 
     def play(self) -> None: ...
 
@@ -73,6 +71,7 @@ class PlaybackController:
         self._entries: dict[VideoTile, _PlaybackEntry] = {}
         self.timeline = Timeline()
         self._is_playing = False
+        self._autoplay_pending = False
 
     @property
     def is_playing(self) -> bool:
@@ -104,6 +103,7 @@ class PlaybackController:
             self._refresh_timeline()
             return
 
+        is_first_video = not self._entries
         player = self._media_engine.create_player(
             tile.video_output.winfo_id(),
             path,
@@ -112,6 +112,8 @@ class PlaybackController:
 
         entry = _PlaybackEntry(tile, player, time.monotonic())
         self._entries[tile] = entry
+        if is_first_video:
+            self._autoplay_pending = True
         tile.set_source(path)
         tile.set_playback_ended(False)
         self._refresh_timeline()
@@ -148,10 +150,9 @@ class PlaybackController:
                         if not math.isfinite(entry.position):
                             raise OSError("영상 재생 위치를 확인할 수 없습니다.")
                         entry.tile.set_video_size(video_width, video_height)
-                        entry.player.set_video_window_rect(
-                            entry.tile.video_rect
+                        entry.player.update_video_stream(
+                            entry.tile.video_output_rect
                         )
-                        entry.player.update_video_stream()
                         if self._is_playing:
                             entry.player.play()
                     elif now - entry.load_started_at > self.LOAD_TIMEOUT_SECONDS:
@@ -185,6 +186,9 @@ class PlaybackController:
             entry.ended for entry in ready_entries
         ):
             self._is_playing = False
+        if self._autoplay_pending and self.is_ready:
+            self._autoplay_pending = False
+            self.play()
         self._refresh_timeline()
 
     def refresh_video_frames(self) -> None:
@@ -193,8 +197,9 @@ class PlaybackController:
             if not entry.ready:
                 continue
             try:
-                entry.player.set_video_window_rect(entry.tile.video_rect)
-                entry.player.update_video_stream()
+                entry.player.update_video_stream(
+                    entry.tile.video_output_rect
+                )
             except OSError as error:
                 failed_entries.append((entry, error))
 
@@ -224,6 +229,7 @@ class PlaybackController:
         self._is_playing = bool(started)
 
     def pause(self) -> None:
+        self._autoplay_pending = False
         first_error: OSError | None = None
         for entry in self._entries.values():
             if not entry.ready:
@@ -237,6 +243,7 @@ class PlaybackController:
             raise first_error
 
     def stop(self) -> None:
+        self._autoplay_pending = False
         first_error: OSError | None = None
         for entry in self._entries.values():
             if not entry.ready:
@@ -291,6 +298,7 @@ class PlaybackController:
                 first_error = first_error or error
         self._entries.clear()
         self._is_playing = False
+        self._autoplay_pending = False
         self.timeline.update([], [])
         try:
             self._media_engine.shutdown()
