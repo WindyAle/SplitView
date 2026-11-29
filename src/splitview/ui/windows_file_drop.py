@@ -1,8 +1,12 @@
 import ctypes
+import logging
 import sys
 from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
+
+
+logger = logging.getLogger(__name__)
 
 
 if sys.platform == "win32":
@@ -28,6 +32,7 @@ class WindowsFileDropTarget:
         hwnd: int,
         on_drop: Callable[[list[Path]], None],
         on_error: Callable[[str], None],
+        schedule: Callable[[Callable[[], None]], object],
     ) -> None:
         if sys.platform != "win32":
             raise OSError("Windows file drop is only available on Windows.")
@@ -35,6 +40,7 @@ class WindowsFileDropTarget:
         self._hwnd = HWND(hwnd)
         self._on_drop = on_drop
         self._on_error = on_error
+        self._schedule = schedule
         self._subclass_id = UINT_PTR(id(self))
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -112,11 +118,18 @@ class WindowsFileDropTarget:
 
         drop_handle = HDROP(wparam)
         try:
-            self._on_drop(self._read_paths(drop_handle))
-        except (OSError, ValueError) as error:
-            self._on_error(str(error))
-        finally:
-            self._shell32.DragFinish(drop_handle)
+            try:
+                paths = self._read_paths(drop_handle)
+            except Exception as error:
+                message = str(error)
+                callback = lambda message=message: self._on_error(message)
+            else:
+                callback = lambda paths=paths: self._on_drop(paths)
+            finally:
+                self._shell32.DragFinish(drop_handle)
+            self._schedule(callback)
+        except Exception:
+            logger.exception("Could not defer the Windows file-drop callback.")
         return 0
 
     def _read_paths(self, drop_handle: HDROP) -> list[Path]:

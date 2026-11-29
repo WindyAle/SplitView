@@ -21,6 +21,7 @@ MF_VERSION = 0x20070
 MFSTARTUP_FULL = 0
 CLSCTX_INPROC_SERVER = 1
 COINIT_MULTITHREADED = 0x0
+RPC_E_CHANGED_MODE = ctypes.c_long(0x80010106).value
 
 
 class MediaFoundationError(OSError):
@@ -46,6 +47,8 @@ MEDIA_ENGINE_FACTORY_IID = GUID.parse("4d645ace-26aa-4688-9be1-df3516990b93")
 MEDIA_ENGINE_FACTORY_CLSID = GUID.parse("b44392da-499b-446b-a4cb-005fead0e6d5")
 MEDIA_ENGINE_CALLBACK = GUID.parse("c60381b8-83a4-41f8-a3d0-de05076849a9")
 MEDIA_ENGINE_PLAYBACK_HWND = GUID.parse("d988879b-67c9-4d92-baa7-6eadd446039d")
+MEDIA_ENGINE_EX_IID = GUID.parse("83015ead-b1e6-40d0-a98a-37145ffe1ad1")
+MEDIA_ENGINE_EX_UPDATE_VIDEO_STREAM_INDEX = 47
 
 # Media Engine needs Unicode URL characters left literal, not UTF-8 percent-encoded.
 _NON_ASCII_URI_ESCAPES = re.compile(r"(?:%[89A-F][0-9A-F])+", re.IGNORECASE)
@@ -149,6 +152,8 @@ class _MediaEngineCallback:
 
     def release(self) -> int:
         self.reference_count -= 1
+        if self.reference_count == 0:
+            _callback_owners.pop(self.address, None)
         return self.reference_count
 
 
@@ -187,10 +192,13 @@ class WindowsMediaEnginePlayer:
         path: Path,
     ) -> None:
         self._manager = manager
+        self._hwnd = hwnd
         self._engine = VOID_P()
+        self._engine_ex = VOID_P()
         self._attributes = VOID_P()
         self._factory = VOID_P()
         self._callback = _MediaEngineCallback()
+        self._callback_reference_released = False
         try:
             self._create_engine(hwnd, path)
         except Exception:
@@ -249,6 +257,23 @@ class WindowsMediaEnginePlayer:
             ),
             "IMFMediaEngineClassFactory.CreateInstance",
         )
+        _check_hresult(
+            _com_method(
+                self._engine,
+                0,
+                HRESULT,
+                [
+                    ctypes.POINTER(GUID),
+                    ctypes.POINTER(VOID_P),
+                ],
+                ctypes.byref(MEDIA_ENGINE_EX_IID),
+                ctypes.byref(self._engine_ex),
+            ),
+            "IMFMediaEngine.QueryInterface(IMFMediaEngineEx)",
+        )
+        self.set_source(path)
+
+    def set_source(self, path: Path) -> None:
         source = self._manager._oleaut32.SysAllocString(
             _media_engine_file_uri(path)
         )
@@ -301,6 +326,46 @@ class WindowsMediaEnginePlayer:
     def is_ended(self) -> bool:
         return bool(self._call(27, BOOL))
 
+    @property
+    def native_video_size(self) -> tuple[int, int]:
+        width = DWORD()
+        height = DWORD()
+        _check_hresult(
+            self._call(
+                40,
+                HRESULT,
+                [ctypes.POINTER(DWORD), ctypes.POINTER(DWORD)],
+                ctypes.byref(width),
+                ctypes.byref(height),
+            ),
+            "IMFMediaEngine.GetNativeVideoSize",
+        )
+        return int(width.value), int(height.value)
+
+    def update_video_stream(
+        self,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        if destination is None:
+            return
+        destination_rect = wintypes.RECT(*destination)
+        _check_hresult(
+            _com_method(
+                self._engine_ex,
+                MEDIA_ENGINE_EX_UPDATE_VIDEO_STREAM_INDEX,
+                HRESULT,
+                [
+                    VOID_P,
+                    ctypes.POINTER(wintypes.RECT),
+                    VOID_P,
+                ],
+                None,
+                ctypes.byref(destination_rect),
+                None,
+            ),
+            "IMFMediaEngineEx.UpdateVideoStream",
+        )
+
     def play(self) -> None:
         _check_hresult(self._call(32, HRESULT), "IMFMediaEngine.Play")
 
@@ -335,6 +400,9 @@ class WindowsMediaEnginePlayer:
             except OSError as error:
                 first_error = error
             finally:
+                if self._engine_ex:
+                    self._release(self._engine_ex)
+                    self._engine_ex = VOID_P()
                 self._release(self._engine)
                 self._engine = VOID_P()
         if self._factory:
@@ -343,7 +411,9 @@ class WindowsMediaEnginePlayer:
         if self._attributes:
             self._release(self._attributes)
             self._attributes = VOID_P()
-        _callback_owners.pop(self._callback.address, None)
+        if not self._callback_reference_released:
+            self._callback.release()
+            self._callback_reference_released = True
         if first_error is not None:
             raise first_error
 
@@ -413,11 +483,13 @@ class WindowsMediaFoundation:
         self._ole32 = ctypes.WinDLL("ole32.dll")
         self._oleaut32 = ctypes.WinDLL("oleaut32.dll")
         self._configure_functions()
-        _check_hresult(
-            self._ole32.CoInitializeEx(None, COINIT_MULTITHREADED),
-            "CoInitializeEx",
-        )
-        self._com_initialized = True
+        result = self._ole32.CoInitializeEx(None, COINIT_MULTITHREADED)
+        if result == RPC_E_CHANGED_MODE:
+            # COM is already initialized on this thread; do not uninitialize it.
+            self._com_initialized = False
+        else:
+            _check_hresult(result, "CoInitializeEx")
+            self._com_initialized = True
         self._thread_id = current_thread_id
         try:
             _check_hresult(
@@ -426,8 +498,9 @@ class WindowsMediaFoundation:
             )
             self._mf_started = True
         except OSError:
-            self._ole32.CoUninitialize()
-            self._com_initialized = False
+            if self._com_initialized:
+                self._ole32.CoUninitialize()
+                self._com_initialized = False
             self._thread_id = None
             raise
 
