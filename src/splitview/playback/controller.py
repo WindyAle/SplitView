@@ -22,8 +22,6 @@ class MediaPlayer(Protocol):
         destination: tuple[int, int, int, int] | None,
     ) -> None: ...
 
-    def set_source(self, path: Path) -> None: ...
-
     def play(self) -> None: ...
 
     def pause(self) -> None: ...
@@ -88,27 +86,19 @@ class PlaybackController:
         )
 
     def load(self, tile: VideoTile, path: Path) -> None:
-        tile.prepare_video_output()
-        previous = self._entries.get(tile)
-        if previous is not None:
-            previous.player.pause()
-            previous.player.set_source(path)
-            previous.load_started_at = time.monotonic()
-            previous.ready = False
-            previous.duration = 0.0
-            previous.position = 0.0
-            previous.ended = False
-            tile.set_source(path)
-            tile.set_playback_ended(False)
-            self._refresh_timeline()
-            return
-
         is_first_video = not self._entries
         player = self._media_engine.create_player(
-            tile.video_output.winfo_id(),
+            tile.video_surface.winfo_id(),
             path,
             tile.slot.muted,
         )
+        previous = self._entries.get(tile)
+        try:
+            if previous is not None:
+                previous.player.close()
+        except OSError:
+            player.close()
+            raise
 
         entry = _PlaybackEntry(tile, player, time.monotonic())
         self._entries[tile] = entry
@@ -144,15 +134,13 @@ class PlaybackController:
                         video_width, video_height = entry.player.native_video_size
                         if video_width <= 0 or video_height <= 0:
                             raise OSError("영상 크기를 확인할 수 없습니다.")
+                        entry.tile.set_video_size(video_width, video_height)
                         entry.ready = True
                         entry.duration = duration
                         entry.position = entry.player.current_time
                         if not math.isfinite(entry.position):
                             raise OSError("영상 재생 위치를 확인할 수 없습니다.")
-                        entry.tile.set_video_size(video_width, video_height)
-                        entry.player.update_video_stream(
-                            entry.tile.video_output_rect
-                        )
+                        entry.player.update_video_stream(entry.tile.video_rect)
                         if self._is_playing:
                             entry.player.play()
                     elif now - entry.load_started_at > self.LOAD_TIMEOUT_SECONDS:
@@ -191,19 +179,17 @@ class PlaybackController:
             self.play()
         self._refresh_timeline()
 
-    def refresh_video_frames(self) -> None:
-        failed_entries: list[tuple[_PlaybackEntry, OSError]] = []
-        for entry in tuple(self._entries.values()):
-            if not entry.ready:
-                continue
-            try:
-                entry.player.update_video_stream(
-                    entry.tile.video_output_rect
-                )
-            except OSError as error:
-                failed_entries.append((entry, error))
-
-        for entry, error in failed_entries:
+    def update_video_stream(
+        self,
+        tile: VideoTile,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        entry = self._entries.get(tile)
+        if entry is None or not entry.ready:
+            return
+        try:
+            entry.player.update_video_stream(destination)
+        except OSError as error:
             self._remove_failed_entry(entry, error)
 
     def play(self) -> None:

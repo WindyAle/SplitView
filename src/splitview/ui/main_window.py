@@ -33,7 +33,6 @@ class MainWindow(ttk.Frame):
         self._closing = False
         self._updating_timeline = False
         self._playback_poll_id: str | None = None
-        self._video_refresh_id: str | None = None
         self._configure_style()
         self._build_header()
         self.playback_controller = PlaybackController(
@@ -47,7 +46,6 @@ class MainWindow(ttk.Frame):
         self.master.bind("<space>", self._on_space_key, add="+")
         self.master.bind("<BackSpace>", self._on_backspace_key, add="+")
         self._playback_poll_id = self.master.after(100, self._poll_playback)
-        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
 
     def set_split_count(self, count: int) -> None:
         self.video_grid.set_split_count(count)
@@ -143,13 +141,19 @@ class MainWindow(ttk.Frame):
         self.video_grid = VideoGrid(
             self,
             split_count=1,
-            on_files_dropped=self._handle_file_drop,
-            on_drop_error=self._show_drop_error,
             on_mute_changed=self._set_tile_muted,
             on_tile_removed=self._unload_tile,
+            on_video_rect_changed=self._update_video_output,
         )
         self.video_grid.grid(row=1, column=0, sticky="nsew", pady=(8, 8))
         self.rowconfigure(1, weight=1)
+
+    def _update_video_output(
+        self,
+        tile: VideoTile,
+        destination: tuple[int, int, int, int] | None,
+    ) -> None:
+        self.playback_controller.update_video_stream(tile, destination)
 
     def _build_controls(self) -> None:
         controls = ttk.Frame(self, style="Toolbar.TFrame", padding=(8, 6))
@@ -215,12 +219,6 @@ class MainWindow(ttk.Frame):
             return
         self._assign_file(tile, Path(selected_file))
 
-    def _handle_file_drop(self, tile: VideoTile, paths: list[Path]) -> None:
-        if len(paths) != 1:
-            self._show_drop_error("한 번에 하나의 영상 파일만 드롭할 수 있습니다.")
-            return
-        self._assign_file(tile, paths[0])
-
     def _assign_file(self, tile: VideoTile, path: Path) -> None:
         if path.suffix.lower() not in SUPPORTED_VIDEO_EXTENSIONS:
             messagebox.showerror(
@@ -240,13 +238,6 @@ class MainWindow(ttk.Frame):
             self.playback_controller.load(tile, path)
         except (OSError, RuntimeError) as error:
             self._show_playback_error(tile, str(error))
-
-    def _show_drop_error(self, message: str) -> None:
-        messagebox.showerror(
-            "파일 드롭 오류",
-            message,
-            parent=self.master,
-        )
 
     def _set_tile_muted(self, tile: VideoTile, muted: bool) -> bool:
         try:
@@ -341,12 +332,6 @@ class MainWindow(ttk.Frame):
         self._update_timeline()
         self._playback_poll_id = self.master.after(100, self._poll_playback)
 
-    def _refresh_video_frames(self) -> None:
-        if self._closing:
-            return
-        self.playback_controller.refresh_video_frames()
-        self._video_refresh_id = self.master.after(33, self._refresh_video_frames)
-
     def _update_playback_controls(self) -> None:
         ready = self.playback_controller.is_ready
         self.play_button.configure(
@@ -391,8 +376,6 @@ class MainWindow(ttk.Frame):
         self._closing = True
         if self._playback_poll_id is not None:
             self.master.after_cancel(self._playback_poll_id)
-        if self._video_refresh_id is not None:
-            self.master.after_cancel(self._video_refresh_id)
         try:
             self.playback_controller.close()
         except (OSError, RuntimeError) as error:

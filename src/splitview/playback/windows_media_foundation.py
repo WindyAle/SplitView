@@ -192,7 +192,6 @@ class WindowsMediaEnginePlayer:
         path: Path,
     ) -> None:
         self._manager = manager
-        self._hwnd = hwnd
         self._engine = VOID_P()
         self._engine_ex = VOID_P()
         self._attributes = VOID_P()
@@ -257,23 +256,6 @@ class WindowsMediaEnginePlayer:
             ),
             "IMFMediaEngineClassFactory.CreateInstance",
         )
-        _check_hresult(
-            _com_method(
-                self._engine,
-                0,
-                HRESULT,
-                [
-                    ctypes.POINTER(GUID),
-                    ctypes.POINTER(VOID_P),
-                ],
-                ctypes.byref(MEDIA_ENGINE_EX_IID),
-                ctypes.byref(self._engine_ex),
-            ),
-            "IMFMediaEngine.QueryInterface(IMFMediaEngineEx)",
-        )
-        self.set_source(path)
-
-    def set_source(self, path: Path) -> None:
         source = self._manager._oleaut32.SysAllocString(
             _media_engine_file_uri(path)
         )
@@ -348,6 +330,21 @@ class WindowsMediaEnginePlayer:
     ) -> None:
         if destination is None:
             return
+        if not self._engine_ex:
+            _check_hresult(
+                _com_method(
+                    self._engine,
+                    0,
+                    HRESULT,
+                    [
+                        ctypes.POINTER(GUID),
+                        ctypes.POINTER(VOID_P),
+                    ],
+                    ctypes.byref(MEDIA_ENGINE_EX_IID),
+                    ctypes.byref(self._engine_ex),
+                ),
+                "IMFMediaEngine.QueryInterface(IMFMediaEngineEx)",
+            )
         destination_rect = wintypes.RECT(*destination)
         _check_hresult(
             _com_method(
